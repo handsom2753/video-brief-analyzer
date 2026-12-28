@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
@@ -46,6 +47,7 @@ def extract_slides_from_video(
     sample_interval_sec: float = 1.0,
     diff_threshold: float = 0.035,
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[ExtractedSlide]:
     """Extract distinct PPT/presentation slide frames from a video file.
 
@@ -76,6 +78,8 @@ def extract_slides_from_video(
 
     try:
         while True:
+            if cancel_event and cancel_event.is_set():
+                break
             cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
             ret, frame = cap.read()
             if not ret:

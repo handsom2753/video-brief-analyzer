@@ -53,6 +53,7 @@ def _extract_slide_texts(
                 if progress_callback
                 else None
             ),
+            cancel_event=cancel_event,
         )
         ocr = RapidOCR()
         slide_notes: List[str] = []
@@ -145,6 +146,8 @@ def analyze_video_locally(
                     progress_callback(10, f"이전 작업 불러옴 ({ts} 지점부터 이어서 진행)")
         except Exception:
             pass
+    else:
+        save_checkpoint(ckpt_path, state)
 
     # 1. Screen OCR (if not already done)
     if not state.get("ocr_done"):
@@ -167,10 +170,20 @@ def analyze_video_locally(
             )
 
     # 2. Speech-to-Text with faster-whisper (resuming from last_processed_sec)
+    if cancel_event and cancel_event.is_set():
+        save_checkpoint(ckpt_path, state)
+        partial = _build_transcript_text(state["segments"], state["slide_notes"])
+        return AnalysisResult(transcript=partial, brief_summary="[중간 저장됨]", detailed_summary="[중간 저장됨]")
+
     if progress_callback:
         progress_callback(45, f"로컬 음성 인식 모델({whisper_model_size}) 로딩 중...")
 
     model = WhisperModel(whisper_model_size, device="auto", compute_type="auto")
+
+    if cancel_event and cancel_event.is_set():
+        save_checkpoint(ckpt_path, state)
+        partial = _build_transcript_text(state["segments"], state["slide_notes"])
+        return AnalysisResult(transcript=partial, brief_summary="[중간 저장됨]", detailed_summary="[중간 저장됨]")
     resume_sec = float(state.get("last_processed_sec", 0.0))
 
     if progress_callback:
