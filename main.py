@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from local_analyzer import analyze_video_locally
 from slide_extractor import (
     ExtractedSlide,
     export_slides_to_pdf,
@@ -40,26 +41,45 @@ from video_analyzer import AnalysisResult, analyze_video_with_gemini
 
 
 class AnalyzeWorker(QThread):
-    """Background worker for Gemini video transcription and summarization."""
+    """Background worker for Gemini or local video transcription and summarization."""
 
     progress = Signal(int, str)
     finished = Signal(object)
     error = Signal(str)
 
-    def __init__(self, video_path: str, api_key: str, model_name: str) -> None:
+    def __init__(
+        self,
+        video_path: str,
+        mode: str,
+        api_key: str,
+        model_name: str,
+        whisper_size: str,
+        ollama_model: str,
+    ) -> None:
         super().__init__()
         self.video_path = video_path
+        self.mode = mode
         self.api_key = api_key
         self.model_name = model_name
+        self.whisper_size = whisper_size
+        self.ollama_model = ollama_model
 
     def run(self) -> None:
         try:
-            result = analyze_video_with_gemini(
-                video_path=self.video_path,
-                api_key=self.api_key,
-                model_name=self.model_name,
-                progress_callback=lambda pct, msg: self.progress.emit(pct, msg),
-            )
+            if self.mode == "local":
+                result = analyze_video_locally(
+                    video_path=self.video_path,
+                    whisper_model_size=self.whisper_size,
+                    ollama_model=self.ollama_model,
+                    progress_callback=lambda pct, msg: self.progress.emit(pct, msg),
+                )
+            else:
+                result = analyze_video_with_gemini(
+                    video_path=self.video_path,
+                    api_key=self.api_key,
+                    model_name=self.model_name,
+                    progress_callback=lambda pct, msg: self.progress.emit(pct, msg),
+                )
             self.finished.emit(result)
         except Exception as exc:
             self.error.emit(str(exc))
@@ -125,7 +145,18 @@ class MainWindow(QMainWindow):
         file_row.addWidget(browse_btn)
         settings_layout.addLayout(file_row)
 
-        api_row = QHBoxLayout()
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("분석 모드:"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("Gemini API 모드 (클라우드)", "gemini")
+        self.mode_combo.addItem("로컬 무료 모드 (API 키 불필요)", "local")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        mode_row.addWidget(self.mode_combo, 1)
+        settings_layout.addLayout(mode_row)
+
+        self.gemini_widget = QWidget()
+        api_row = QHBoxLayout(self.gemini_widget)
+        api_row.setContentsMargins(0, 0, 0, 0)
         api_row.addWidget(QLabel("Gemini API Key:"))
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -139,7 +170,21 @@ class MainWindow(QMainWindow):
         self.model_combo = QComboBox()
         self.model_combo.addItems(["gemini-2.5-flash", "gemini-2.5-pro"])
         api_row.addWidget(self.model_combo)
-        settings_layout.addLayout(api_row)
+        settings_layout.addWidget(self.gemini_widget)
+
+        self.local_widget = QWidget()
+        local_row = QHBoxLayout(self.local_widget)
+        local_row.setContentsMargins(0, 0, 0, 0)
+        local_row.addWidget(QLabel("음성 모델(Whisper):"))
+        self.whisper_combo = QComboBox()
+        self.whisper_combo.addItems(["base", "small", "medium"])
+        local_row.addWidget(self.whisper_combo)
+
+        local_row.addWidget(QLabel("요약 모델(Ollama):"))
+        self.ollama_edit = QLineEdit("qwen2.5:7b")
+        local_row.addWidget(self.ollama_edit, 1)
+        self.local_widget.setVisible(False)
+        settings_layout.addWidget(self.local_widget)
 
         root_layout.addWidget(settings_group)
 
@@ -233,12 +278,18 @@ class MainWindow(QMainWindow):
             return None
         return path
 
+    def _on_mode_changed(self) -> None:
+        is_local = self.mode_combo.currentData() == "local"
+        self.gemini_widget.setVisible(not is_local)
+        self.local_widget.setVisible(is_local)
+
     def _start_analysis(self) -> None:
         video_path = self._validate_video_path()
         if not video_path:
             return
+        mode = self.mode_combo.currentData()
         api_key = self.api_key_edit.text().strip()
-        if not api_key:
+        if mode == "gemini" and not api_key:
             QMessageBox.warning(self, "알림", "Gemini API Key를 입력해 주세요.")
             return
 
@@ -248,8 +299,11 @@ class MainWindow(QMainWindow):
 
         self.analyze_worker = AnalyzeWorker(
             video_path=video_path,
+            mode=mode,
             api_key=api_key,
             model_name=self.model_combo.currentText(),
+            whisper_size=self.whisper_combo.currentText(),
+            ollama_model=self.ollama_edit.text().strip() or "qwen2.5:7b",
         )
         self.analyze_worker.progress.connect(self._on_progress)
         self.analyze_worker.finished.connect(self._on_analysis_finished)

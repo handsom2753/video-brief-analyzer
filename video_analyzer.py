@@ -76,6 +76,17 @@ def analyze_video_with_gemini(
     if not api_key.strip():
         raise ValueError("Gemini API 키를 입력해 주세요.")
 
+    max_bytes = 2 * 1024 * 1024 * 1024  # 2GB Gemini File API limit
+    file_size = os.path.getsize(video_path)
+    if file_size >= max_bytes:
+        size_gb = file_size / (1024 ** 3)
+        raise ValueError(
+            f"동영상 용량({size_gb:.2f} GB)이 Gemini API 최대 제한(2.00 GB)을 초과했습니다.\n\n"
+            "해결 방법:\n"
+            "1. 상단 '분석 모드'에서 [로컬 무료 모드]를 선택해 분석하세요 (용량 제한 없음).\n"
+            "2. 또는 동영상을 2GB 이하로 분할/압축한 뒤 다시 시도해 주세요."
+        )
+
     client = genai.Client(api_key=api_key.strip())
 
     if progress_callback:
