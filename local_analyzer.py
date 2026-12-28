@@ -1,11 +1,15 @@
-"""Local offline video transcription, OCR screen reading, and Ollama summarization."""
+"""Local offline video transcription, OCR screen reading, and Ollama summarization
+with checkpoint save & resume support.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
-from typing import Callable, List, Optional
+import threading
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 from faster_whisper import WhisperModel
@@ -15,9 +19,27 @@ from slide_extractor import extract_slides_from_video, format_timestamp
 from video_analyzer import AnalysisResult
 
 
+def get_default_checkpoint_path(video_path: str) -> str:
+    """Return default checkpoint JSON path next to the video file."""
+    return f"{video_path}.checkpoint.json"
+
+
+def save_checkpoint(checkpoint_path: str, data: Dict[str, Any]) -> None:
+    """Save analysis progress to a JSON checkpoint file."""
+    with open(checkpoint_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def load_checkpoint(checkpoint_path: str) -> Dict[str, Any]:
+    """Load analysis progress from a JSON checkpoint file."""
+    with open(checkpoint_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _extract_slide_texts(
     video_path: str,
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[str]:
     """Extract slide frames and run RapidOCR to read on-screen text."""
     temp_dir = tempfile.mkdtemp(prefix="local_ocr_slides_")
@@ -35,6 +57,8 @@ def _extract_slide_texts(
         ocr = RapidOCR()
         slide_notes: List[str] = []
         for idx, slide in enumerate(slides):
+            if cancel_event and cancel_event.is_set():
+                break
             result, _ = ocr(slide.image_path)
             lines = [item[1] for item in result] if result else []
             text_block = " / ".join(lines).strip()
@@ -82,44 +106,113 @@ def _summarize_with_ollama(
     return data.get("brief_summary", ""), data.get("detailed_summary", "")
 
 
+def _build_transcript_text(segments: List[Dict[str, Any]], slide_notes: List[str]) -> str:
+    lines = [f"[{format_timestamp(s['start'])}] {s['text']}" for s in segments if s.get("text")]
+    full_text = "\n".join(lines)
+    if slide_notes:
+        full_text += "\n\n=== [동영상 화면(PPT) 추출 텍스트] ===\n" + "\n".join(slide_notes)
+    return full_text
+
+
 def analyze_video_locally(
     video_path: str,
     whisper_model_size: str = "base",
     ollama_model: str = "qwen2.5:7b",
     ollama_url: str = "http://localhost:11434",
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    checkpoint_path: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> AnalysisResult:
-    """Analyze video completely offline using faster-whisper, RapidOCR, and Ollama."""
-    if progress_callback:
-        progress_callback(5, "로컬 분석 준비 중...")
+    """Analyze video offline with checkpoint save/resume support."""
+    ckpt_path = checkpoint_path or get_default_checkpoint_path(video_path)
 
-    # 1. Screen OCR
-    slide_notes = _extract_slide_texts(video_path, progress_callback=progress_callback)
+    state: Dict[str, Any] = {
+        "video_path": video_path,
+        "slide_notes": [],
+        "ocr_done": False,
+        "segments": [],
+        "last_processed_sec": 0.0,
+        "completed": False,
+    }
 
-    # 2. Speech-to-Text with faster-whisper
+    if os.path.isfile(ckpt_path):
+        try:
+            loaded = load_checkpoint(ckpt_path)
+            if loaded.get("video_path") == video_path:
+                state.update(loaded)
+                if progress_callback:
+                    ts = format_timestamp(state.get("last_processed_sec", 0.0))
+                    progress_callback(10, f"이전 작업 불러옴 ({ts} 지점부터 이어서 진행)")
+        except Exception:
+            pass
+
+    # 1. Screen OCR (if not already done)
+    if not state.get("ocr_done"):
+        slide_notes = _extract_slide_texts(
+            video_path,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+        state["slide_notes"] = slide_notes
+        if not (cancel_event and cancel_event.is_set()):
+            state["ocr_done"] = True
+        save_checkpoint(ckpt_path, state)
+
+        if cancel_event and cancel_event.is_set():
+            partial = _build_transcript_text(state["segments"], state["slide_notes"])
+            return AnalysisResult(
+                transcript=partial,
+                brief_summary="[중간 저장됨] 화면 분석 중 중지되었습니다. 나중에 이어서 분석할 수 있습니다.",
+                detailed_summary="[중간 저장됨] 화면 분석 중 중지되었습니다. 나중에 이어서 분석할 수 있습니다.",
+            )
+
+    # 2. Speech-to-Text with faster-whisper (resuming from last_processed_sec)
     if progress_callback:
         progress_callback(45, f"로컬 음성 인식 모델({whisper_model_size}) 로딩 중...")
 
     model = WhisperModel(whisper_model_size, device="auto", compute_type="auto")
+    resume_sec = float(state.get("last_processed_sec", 0.0))
 
     if progress_callback:
-        progress_callback(55, "말소리를 글씨로 변환 중 (로컬 STT)...")
+        if resume_sec > 0:
+            progress_callback(55, f"{format_timestamp(resume_sec)} 지점부터 이어서 음성 변환 중...")
+        else:
+            progress_callback(55, "말소리를 글씨로 변환 중 (로컬 STT)...")
 
-    segments, _ = model.transcribe(video_path, language="ko", vad_filter=True)
-    transcript_lines: List[str] = []
-    for seg in segments:
-        ts = format_timestamp(seg.start)
+    transcribe_kwargs: Dict[str, Any] = {"language": "ko", "vad_filter": True}
+    if resume_sec > 0.5:
+        transcribe_kwargs["clip_timestamps"] = f"{resume_sec},"
+
+    segments_iter, _ = model.transcribe(video_path, **transcribe_kwargs)
+
+    for seg in segments_iter:
+        if cancel_event and cancel_event.is_set():
+            save_checkpoint(ckpt_path, state)
+            partial = _build_transcript_text(state["segments"], state["slide_notes"])
+            ts = format_timestamp(state["last_processed_sec"])
+            msg = (
+                f"[중간 저장 완료: {ts}까지 분석됨]\n"
+                f"저장 위치: {ckpt_path}\n\n"
+                "다음에 앱을 켜고 '이전 작업 이어하기'를 누르면 이 지점부터 계속 진행됩니다."
+            )
+            return AnalysisResult(transcript=partial, brief_summary=msg, detailed_summary=msg)
+
         text = seg.text.strip()
         if text:
-            transcript_lines.append(f"[{ts}] {text}")
+            state["segments"].append({"start": float(seg.start), "end": float(seg.end), "text": text})
+            state["last_processed_sec"] = float(seg.end)
+            # Save checkpoint every 10 segments
+            if len(state["segments"]) % 10 == 0:
+                save_checkpoint(ckpt_path, state)
+                if progress_callback:
+                    progress_callback(65, f"음성 변환 중... ({format_timestamp(seg.end)} 완료, 자동 저장됨)")
 
-    full_transcript = "\n".join(transcript_lines)
-    if slide_notes:
-        full_transcript += "\n\n=== [동영상 화면(PPT) 추출 텍스트] ===\n" + "\n".join(slide_notes)
+    save_checkpoint(ckpt_path, state)
+    full_transcript = _build_transcript_text(state["segments"], state["slide_notes"])
 
     # 3. Local LLM Summarization via Ollama
     if progress_callback:
-        progress_callback(80, f"로컬 AI({ollama_model})로 간략/상세 요약 생성 중...")
+        progress_callback(85, f"로컬 AI({ollama_model})로 간략/상세 요약 생성 중...")
 
     try:
         brief, detailed = _summarize_with_ollama(
@@ -127,6 +220,8 @@ def analyze_video_locally(
             ollama_model=ollama_model,
             ollama_url=ollama_url,
         )
+        state["completed"] = True
+        save_checkpoint(ckpt_path, state)
     except Exception as exc:
         notice = (
             f"[Ollama 요약 생성 실패: {exc}]\n\n"

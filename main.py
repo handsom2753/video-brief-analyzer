@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -29,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from local_analyzer import analyze_video_locally
+from local_analyzer import analyze_video_locally, load_checkpoint
 from slide_extractor import (
     ExtractedSlide,
     export_slides_to_pdf,
@@ -55,6 +56,7 @@ class AnalyzeWorker(QThread):
         model_name: str,
         whisper_size: str,
         ollama_model: str,
+        checkpoint_path: Optional[str] = None,
     ) -> None:
         super().__init__()
         self.video_path = video_path
@@ -63,6 +65,11 @@ class AnalyzeWorker(QThread):
         self.model_name = model_name
         self.whisper_size = whisper_size
         self.ollama_model = ollama_model
+        self.checkpoint_path = checkpoint_path
+        self.cancel_event = threading.Event()
+
+    def request_pause_and_save(self) -> None:
+        self.cancel_event.set()
 
     def run(self) -> None:
         try:
@@ -72,6 +79,8 @@ class AnalyzeWorker(QThread):
                     whisper_model_size=self.whisper_size,
                     ollama_model=self.ollama_model,
                     progress_callback=lambda pct, msg: self.progress.emit(pct, msg),
+                    checkpoint_path=self.checkpoint_path,
+                    cancel_event=self.cancel_event,
                 )
             else:
                 result = analyze_video_with_gemini(
@@ -194,7 +203,18 @@ class MainWindow(QMainWindow):
         self.analyze_btn = QPushButton("1+2. 말소리 글씨 변환 & 간략/상세 분석")
         self.analyze_btn.setMinimumHeight(38)
         self.analyze_btn.clicked.connect(self._start_analysis)
-        action_row.addWidget(self.analyze_btn, 1)
+        action_row.addWidget(self.analyze_btn, 2)
+
+        self.pause_save_btn = QPushButton("현재까지 저장 후 중지")
+        self.pause_save_btn.setMinimumHeight(38)
+        self.pause_save_btn.setEnabled(False)
+        self.pause_save_btn.clicked.connect(self._pause_and_save)
+        action_row.addWidget(self.pause_save_btn, 1)
+
+        self.resume_btn = QPushButton("이전 작업 이어하기")
+        self.resume_btn.setMinimumHeight(38)
+        self.resume_btn.clicked.connect(self._resume_from_checkpoint)
+        action_row.addWidget(self.resume_btn, 1)
 
         self.extract_btn = QPushButton("3. 동영상에서 PPT 화면 추출")
         self.extract_btn.setMinimumHeight(38)
@@ -284,7 +304,7 @@ class MainWindow(QMainWindow):
         self.gemini_widget.setVisible(not is_local)
         self.local_widget.setVisible(is_local)
 
-    def _start_analysis(self) -> None:
+    def _start_analysis(self, checkpoint_path: Optional[str] = None) -> None:
         video_path = self._validate_video_path()
         if not video_path:
             return
@@ -295,6 +315,7 @@ class MainWindow(QMainWindow):
             return
 
         self.analyze_btn.setEnabled(False)
+        self.pause_save_btn.setEnabled(mode == "local")
         self.progress_bar.setValue(0)
         self.status_label.setText("분석 준비 중...")
 
@@ -305,11 +326,41 @@ class MainWindow(QMainWindow):
             model_name=self.model_combo.currentText(),
             whisper_size=self.whisper_combo.currentText(),
             ollama_model=self.ollama_edit.text().strip() or "qwen2.5:7b",
+            checkpoint_path=checkpoint_path if isinstance(checkpoint_path, str) else None,
         )
         self.analyze_worker.progress.connect(self._on_progress)
         self.analyze_worker.finished.connect(self._on_analysis_finished)
         self.analyze_worker.error.connect(self._on_analysis_error)
         self.analyze_worker.start()
+
+    def _pause_and_save(self) -> None:
+        if self.analyze_worker and self.analyze_worker.isRunning():
+            self.pause_save_btn.setEnabled(False)
+            self.status_label.setText("현재까지 내용 저장 후 중지 중...")
+            self.analyze_worker.request_pause_and_save()
+
+    def _resume_from_checkpoint(self) -> None:
+        ckpt_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "이어서 진행할 체크포인트 파일 선택",
+            "",
+            "Checkpoint Files (*.checkpoint.json);;JSON Files (*.json)",
+        )
+        if not ckpt_path:
+            return
+        try:
+            data = load_checkpoint(ckpt_path)
+            video_path = data.get("video_path", "")
+            if not video_path or not os.path.isfile(video_path):
+                QMessageBox.warning(self, "알림", f"원본 동영상 파일을 찾을 수 없습니다:\n{video_path}")
+                return
+            self.video_path_edit.setText(video_path)
+            local_idx = self.mode_combo.findData("local")
+            if local_idx >= 0:
+                self.mode_combo.setCurrentIndex(local_idx)
+            self._start_analysis(checkpoint_path=ckpt_path)
+        except Exception as exc:
+            QMessageBox.critical(self, "불러오기 오류", f"체크포인트를 불러올 수 없습니다:\n{exc}")
 
     def _start_slide_extraction(self) -> None:
         video_path = self._validate_video_path()
@@ -337,14 +388,16 @@ class MainWindow(QMainWindow):
 
     def _on_analysis_finished(self, result: AnalysisResult) -> None:
         self.analyze_btn.setEnabled(True)
+        self.pause_save_btn.setEnabled(False)
         self.transcript_edit.setPlainText(result.transcript)
         self.brief_edit.setPlainText(result.brief_summary)
         self.detail_edit.setPlainText(result.detailed_summary)
         self.tabs.setCurrentIndex(1)
-        QMessageBox.information(self, "완료", "음성 변환 및 간략/상세 분석이 완료되었습니다.")
+        QMessageBox.information(self, "완료", "음성 변환 및 간략/상세 분석(또는 중간 저장)이 완료되었습니다.")
 
     def _on_analysis_error(self, err: str) -> None:
         self.analyze_btn.setEnabled(True)
+        self.pause_save_btn.setEnabled(False)
         self.status_label.setText("오류 발생")
         QMessageBox.critical(self, "분석 오류", f"오류가 발생했습니다:\n{err}")
 
