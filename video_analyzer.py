@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -78,9 +81,15 @@ def analyze_video_with_gemini(
     if progress_callback:
         progress_callback(10, "동영상을 Gemini 서버에 업로드 중...")
 
-    uploaded_file = client.files.upload(file=video_path)
+    # Copy to a temporary ASCII-only filename to avoid X-Goog-Upload-File-Name header encoding errors
+    ext = os.path.splitext(video_path)[1] or ".mp4"
+    temp_dir = tempfile.mkdtemp(prefix="gemini_upload_")
+    ascii_video_path = os.path.join(temp_dir, f"upload_video{ext}")
+    shutil.copy2(video_path, ascii_video_path)
 
+    uploaded_file = None
     try:
+        uploaded_file = client.files.upload(file=ascii_video_path)
         # Wait for Gemini to finish processing the video file
         while uploaded_file.state and uploaded_file.state.name == "PROCESSING":
             if progress_callback:
@@ -120,9 +129,10 @@ def analyze_video_with_gemini(
 
         return result
     finally:
-        # Clean up uploaded file from Gemini storage
+        # Clean up uploaded file from Gemini storage and local temp copy
         try:
             if uploaded_file and uploaded_file.name:
                 client.files.delete(name=uploaded_file.name)
         except Exception:
             pass
+        shutil.rmtree(temp_dir, ignore_errors=True)
