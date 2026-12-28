@@ -59,7 +59,7 @@ ANALYSIS_PROMPT = """당신은 사업 설명회 및 프레젠테이션 동영상
 def analyze_video_with_gemini(
     video_path: str,
     api_key: str,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
     progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> AnalysisResult:
     """Upload a video to Gemini, transcribe speech + screen content, and summarize.

@@ -168,7 +168,8 @@ class MainWindow(QMainWindow):
 
         api_row.addWidget(QLabel("모델:"))
         self.model_combo = QComboBox()
-        self.model_combo.addItems(["gemini-2.5-flash", "gemini-2.5-pro"])
+        self.model_combo.setEditable(True)
+        self.model_combo.addItems(["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"])
         api_row.addWidget(self.model_combo)
         settings_layout.addWidget(self.gemini_widget)
 
