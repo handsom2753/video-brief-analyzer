@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import threading
+import webbrowser
 from typing import List, Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from hwpx_converter import convert_docx_to_hwpx
 from local_analyzer import analyze_video_locally, load_checkpoint
 from slide_extractor import (
     ExtractedSlide,
@@ -235,9 +237,35 @@ class MainWindow(QMainWindow):
         # 3. Result Tabs
         self.tabs = QTabWidget()
 
-        self.transcript_edit = self._create_text_tab("전체 스크립트 (말소리 + 화면 내용)", "transcript.txt")
-        self.brief_edit = self._create_text_tab("간략 요약", "brief_summary.txt")
-        self.detail_edit = self._create_text_tab("상세 분석 정리", "detailed_summary.txt")
+        self.transcript_edit = self._create_text_tab("전체 스크립트 (말소리)", "transcript.txt")
+
+        # Tab 2: Detailed Analysis (Claude -> Word -> HWPX)
+        detail_tab = QWidget()
+        detail_layout = QVBoxLayout(detail_tab)
+
+        guide_label = QLabel(
+            "1) 아래 버튼을 눌러 프롬프트와 전체 스크립트를 복사한 뒤 클로드(claude.ai)에 붙여넣으세요.\n"
+            "   (스크립트가 길면 자동 저장된 '_전체스크립트.txt' 파일을 클로드에 첨부하세요.)\n"
+            "2) 클로드가 만들어준 워드 파일(.docx)을 다운로드한 뒤, 아래 변환 버튼으로 한글 파일(.hwpx)을 생성하세요."
+        )
+        guide_label.setWordWrap(True)
+        detail_layout.addWidget(guide_label)
+
+        claude_btn = QPushButton("1. 클로드 질문 복사 후 claude.ai 열기")
+        claude_btn.setMinimumHeight(38)
+        claude_btn.clicked.connect(self._open_claude_with_prompt)
+        detail_layout.addWidget(claude_btn)
+
+        convert_btn = QPushButton("2. 클로드 워드(.docx) → 한글(.hwpx) 파일로 변환")
+        convert_btn.setMinimumHeight(38)
+        convert_btn.clicked.connect(self._convert_word_to_hwpx)
+        detail_layout.addWidget(convert_btn)
+
+        self.detail_edit = QTextEdit()
+        self.detail_edit.setPlaceholderText("Gemini API 모드 사용 시 상세 분석 결과가 여기에 표시됩니다.")
+        detail_layout.addWidget(self.detail_edit, 1)
+
+        self.tabs.addTab(detail_tab, "상세 분석 정리 (한글 변환)")
 
         # Tab 4: PPT Slides
         slides_tab = QWidget()
@@ -390,10 +418,63 @@ class MainWindow(QMainWindow):
         self.analyze_btn.setEnabled(True)
         self.pause_save_btn.setEnabled(False)
         self.transcript_edit.setPlainText(result.transcript)
-        self.brief_edit.setPlainText(result.brief_summary)
         self.detail_edit.setPlainText(result.detailed_summary)
-        self.tabs.setCurrentIndex(1)
-        QMessageBox.information(self, "완료", "음성 변환 및 간략/상세 분석(또는 중간 저장)이 완료되었습니다.")
+        self.tabs.setCurrentIndex(0)
+
+        saved_msg = ""
+        video_path = self.video_path_edit.text().strip()
+        if video_path and result.transcript.strip():
+            base, _ = os.path.splitext(video_path)
+            auto_save_path = f"{base}_전체스크립트.txt"
+            try:
+                with open(auto_save_path, "w", encoding="utf-8") as f:
+                    f.write(result.transcript)
+                saved_msg = f"\n\n자동 저장됨:\n{auto_save_path}"
+                self.status_label.setText(f"완료 (자동 저장: {os.path.basename(auto_save_path)})")
+            except Exception:
+                pass
+
+        QMessageBox.information(self, "완료", f"음성 변환이 완료되었습니다.{saved_msg}")
+
+    def _open_claude_with_prompt(self) -> None:
+        transcript = self.transcript_edit.toPlainText().strip()
+        prompt_text = "첨부된 내용을 분석하여 워드파일로 다운로드 할수 있게 해줘"
+        if transcript:
+            full_clip = f"{prompt_text}\n\n{transcript}"
+        else:
+            full_clip = prompt_text
+        QApplication.clipboard().setText(full_clip)
+        webbrowser.open("https://claude.ai")
+        QMessageBox.information(
+            self,
+            "클립보드 복사 완료",
+            "클로드 질문이 클립보드에 복사되었고 claude.ai를 열었습니다.\n"
+            "클로드 채팅창에 붙여넣기(Ctrl+V)하거나 자동 저장된 '_전체스크립트.txt' 파일을 첨부해 주세요.",
+        )
+
+    def _convert_word_to_hwpx(self) -> None:
+        docx_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "클로드에서 다운로드한 워드(.docx) 파일 선택",
+            "",
+            "Word Files (*.docx)",
+        )
+        if not docx_path:
+            return
+        default_hwpx = os.path.splitext(docx_path)[0] + ".hwpx"
+        hwpx_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "한글(.hwpx) 파일로 저장",
+            default_hwpx,
+            "Hangul Document (*.hwpx)",
+        )
+        if not hwpx_path:
+            return
+        try:
+            convert_docx_to_hwpx(docx_path, hwpx_path)
+            QMessageBox.information(self, "변환 완료", f"한글 파일(.hwpx)이 생성되었습니다:\n{hwpx_path}")
+        except Exception as exc:
+            QMessageBox.critical(self, "변환 오류", f"한글 파일 변환 중 오류가 발생했습니다:\n{exc}")
 
     def _on_analysis_error(self, err: str) -> None:
         self.analyze_btn.setEnabled(True)
