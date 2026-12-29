@@ -170,8 +170,8 @@ class MainWindow(QMainWindow):
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("분석 모드:"))
         self.mode_combo = QComboBox()
-        self.mode_combo.addItem("Gemini API 모드 (클라우드)", "gemini")
         self.mode_combo.addItem("로컬 무료 모드 (API 키 불필요)", "local")
+        self.mode_combo.addItem("Gemini API 모드 (클라우드)", "gemini")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         mode_row.addWidget(self.mode_combo, 1)
         settings_layout.addLayout(mode_row)
@@ -193,6 +193,7 @@ class MainWindow(QMainWindow):
         self.model_combo.setEditable(True)
         self.model_combo.addItems(["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"])
         api_row.addWidget(self.model_combo)
+        self.gemini_widget.setVisible(False)
         settings_layout.addWidget(self.gemini_widget)
 
         self.local_widget = QWidget()
@@ -206,7 +207,7 @@ class MainWindow(QMainWindow):
         local_row.addWidget(QLabel("요약 모델(Ollama):"))
         self.ollama_edit = QLineEdit("qwen2.5:7b")
         local_row.addWidget(self.ollama_edit, 1)
-        self.local_widget.setVisible(False)
+        self.local_widget.setVisible(True)
         settings_layout.addWidget(self.local_widget)
 
         root_layout.addWidget(settings_group)

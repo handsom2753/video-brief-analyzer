@@ -9,6 +9,8 @@ pip install pyinstaller
 
 pyinstaller --noconfirm --onefile --windowed ^
   --name "사업설명회_동영상_분석기" ^
+  --collect-all rapidocr_onnxruntime ^
+  --collect-all faster_whisper ^
   --hidden-import=PySide6 ^
   --hidden-import=google.genai ^
   --hidden-import=cv2 ^
