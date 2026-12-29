@@ -44,8 +44,8 @@ def _frame_difference(frame_a: np.ndarray, frame_b: np.ndarray) -> float:
 def extract_slides_from_video(
     video_path: str,
     output_dir: str,
-    sample_interval_sec: float = 1.0,
-    diff_threshold: float = 0.035,
+    sample_interval_sec: float = 10.0,
+    similarity_threshold_pct: float = 95.0,
     progress_callback: Optional[Callable[[int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> List[ExtractedSlide]:
@@ -55,9 +55,10 @@ def extract_slides_from_video(
         video_path: Path to the input video file.
         output_dir: Directory where extracted PNG slides will be saved.
         sample_interval_sec: Interval in seconds between frame checks.
-        diff_threshold: Normalized pixel difference threshold (0.0 - 1.0)
-            to detect a new slide.
+        similarity_threshold_pct: Similarity percentage (0 - 100). If the current
+            frame is >= this similar to the previous saved slide, it is skipped.
         progress_callback: Optional callback receiving (percent, message).
+        cancel_event: Optional threading.Event to cancel extraction early.
 
     Returns:
         List of ExtractedSlide objects in chronological order.
@@ -91,7 +92,8 @@ def extract_slides_from_video(
                 save_slide = True
             else:
                 diff = _frame_difference(last_saved_frame, frame)
-                save_slide = diff >= diff_threshold
+                similarity_pct = (1.0 - diff) * 100.0
+                save_slide = similarity_pct < similarity_threshold_pct
 
             if save_slide:
                 slide_num = len(slides) + 1

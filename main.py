@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
@@ -103,16 +104,26 @@ class SlideExtractWorker(QThread):
     finished = Signal(list)
     error = Signal(str)
 
-    def __init__(self, video_path: str, output_dir: str) -> None:
+    def __init__(
+        self,
+        video_path: str,
+        output_dir: str,
+        interval_sec: float = 10.0,
+        similarity_pct: float = 95.0,
+    ) -> None:
         super().__init__()
         self.video_path = video_path
         self.output_dir = output_dir
+        self.interval_sec = interval_sec
+        self.similarity_pct = similarity_pct
 
     def run(self) -> None:
         try:
             slides = extract_slides_from_video(
                 video_path=self.video_path,
                 output_dir=self.output_dir,
+                sample_interval_sec=self.interval_sec,
+                similarity_threshold_pct=self.similarity_pct,
                 progress_callback=lambda pct, msg: self.progress.emit(pct, msg),
             )
             self.finished.emit(slides)
@@ -218,7 +229,7 @@ class MainWindow(QMainWindow):
         self.resume_btn.clicked.connect(self._resume_from_checkpoint)
         action_row.addWidget(self.resume_btn, 1)
 
-        self.extract_btn = QPushButton("3. 동영상에서 PPT 화면 추출")
+        self.extract_btn = QPushButton("3. 동영상에서 화면 추출")
         self.extract_btn.setMinimumHeight(38)
         self.extract_btn.clicked.connect(self._start_slide_extraction)
         action_row.addWidget(self.extract_btn, 1)
@@ -271,6 +282,23 @@ class MainWindow(QMainWindow):
         slides_tab = QWidget()
         slides_layout = QVBoxLayout(slides_tab)
 
+        slide_opt_row = QHBoxLayout()
+        slide_opt_row.addWidget(QLabel("캡처 간격(초):"))
+        self.interval_spin = QSpinBox()
+        self.interval_spin.setRange(1, 300)
+        self.interval_spin.setValue(20)
+        self.interval_spin.setSuffix(" 초")
+        slide_opt_row.addWidget(self.interval_spin)
+
+        slide_opt_row.addWidget(QLabel("유사도 건너뛰기 기준(%):"))
+        self.similarity_spin = QSpinBox()
+        self.similarity_spin.setRange(50, 99)
+        self.similarity_spin.setValue(95)
+        self.similarity_spin.setSuffix(" % 이상 유사 시 건너뜀")
+        slide_opt_row.addWidget(self.similarity_spin)
+        slide_opt_row.addStretch(1)
+        slides_layout.addLayout(slide_opt_row)
+
         self.slide_list = QListWidget()
         self.slide_list.setViewMode(QListWidget.ViewMode.IconMode)
         self.slide_list.setIconSize(QPixmap(280, 158).size())
@@ -292,7 +320,7 @@ class MainWindow(QMainWindow):
         export_row.addWidget(open_dir_btn)
 
         slides_layout.addLayout(export_row)
-        self.tabs.addTab(slides_tab, "추출된 PPT 화면")
+        self.tabs.addTab(slides_tab, "동영상에서 화면 추출")
 
         root_layout.addWidget(self.tabs, 1)
 
@@ -404,6 +432,8 @@ class MainWindow(QMainWindow):
         self.slide_worker = SlideExtractWorker(
             video_path=video_path,
             output_dir=self.slides_temp_dir,
+            interval_sec=float(self.interval_spin.value()),
+            similarity_pct=float(self.similarity_spin.value()),
         )
         self.slide_worker.progress.connect(self._on_progress)
         self.slide_worker.finished.connect(self._on_slides_finished)
@@ -497,8 +527,21 @@ class MainWindow(QMainWindow):
                 f"슬라이드 {slide.index} ({format_timestamp(slide.timestamp_sec)})",
             )
             self.slide_list.addItem(item)
-        self.tabs.setCurrentIndex(3)
-        QMessageBox.information(self, "완료", f"총 {len(slides)}장의 PPT 화면을 추출했습니다.")
+        self.tabs.setCurrentIndex(2)
+
+        auto_pptx_msg = ""
+        video_path = self.video_path_edit.text().strip()
+        if video_path and slides:
+            base, _ = os.path.splitext(video_path)
+            auto_pptx_path = f"{base}_슬라이드.pptx"
+            try:
+                export_slides_to_pptx([s.image_path for s in slides], auto_pptx_path)
+                auto_pptx_msg = f"\n\nPPTX 자동 저장됨:\n{auto_pptx_path}"
+                self.status_label.setText(f"추출 완료 (자동 저장: {os.path.basename(auto_pptx_path)})")
+            except Exception:
+                pass
+
+        QMessageBox.information(self, "완료", f"총 {len(slides)}장의 PPT 화면을 추출했습니다.{auto_pptx_msg}")
 
     def _on_slides_error(self, err: str) -> None:
         self.extract_btn.setEnabled(True)
